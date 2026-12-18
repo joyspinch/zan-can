@@ -1,0 +1,7 @@
+{
+  "can_core": {
+    "arc": true,
+    "out": "tests/conformance/can_core.out",
+    "src": "tests/conformance/can_core.zan"
+  }
+}
