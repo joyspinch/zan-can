@@ -6,7 +6,7 @@ namespace Zan.Can;
 
 // Linux 原生 SocketCAN (AF_CAN / CAN_RAW) 传输（带静态 FFI 符号缓存；非 Linux 平台安全降级）。
 public class SocketCanTransport : ICanTransport {
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
     private static bool sLoaded = false;
     private static nint sFnSocket = (nint)0;
     private static nint sFnIoctl = (nint)0;
@@ -26,7 +26,7 @@ public class SocketCanTransport : ICanTransport {
     }
 
     public string TransportName() {
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
         return "Linux.SocketCAN";
 #elif MACOS
         return "macOS.SocketCAN.Stub";
@@ -43,7 +43,7 @@ public class SocketCanTransport : ICanTransport {
 
     public bool Open(string channel, int bitrate) {
         if (channel == null || channel.Length == 0) { return false; }
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
         if (!SocketCanTransport.EnsureSymbols()) { return false; }
         this.Close();
         // AF_CAN = 29, SOCK_RAW = 3, CAN_RAW = 1
@@ -87,7 +87,7 @@ public class SocketCanTransport : ICanTransport {
     }
 
     public void Close() {
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
         if (this._fd >= 0 && SocketCanTransport.sFnClose != (nint)0) {
             NativeMemory.InvokeWithCC<int>("c", SocketCanTransport.sFnClose, this._fd);
         }
@@ -98,7 +98,7 @@ public class SocketCanTransport : ICanTransport {
 
     public bool Send(CanFrame frame) {
         if (!this._open || frame == null) { return false; }
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
         if (this._fd < 0 || SocketCanTransport.sFnWrite == (nint)0) { return false; }
         // struct can_frame (16 bytes): can_id (u32 @ 0), can_dlc (u8 @ 4), data[8] (@ 8)
         nint raw = NativeMemory.Alloc(16);
@@ -123,7 +123,7 @@ public class SocketCanTransport : ICanTransport {
 
     public CanFrame Receive(int timeoutMs) {
         if (!this._open) { return null; }
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
         if (this._fd < 0 || SocketCanTransport.sFnRead == (nint)0) { return null; }
         int waitMs = timeoutMs > 0 ? timeoutMs : 1000;
         if (SocketCanTransport.sFnPoll != (nint)0) {
@@ -158,7 +158,7 @@ public class SocketCanTransport : ICanTransport {
 #endif
     }
 
-#if LINUX
+#if LINUX && !ANDROID && !OHOS
     private static bool EnsureSymbols() {
         if (SocketCanTransport.sLoaded) {
             return SocketCanTransport.sFnSocket != (nint)0 && SocketCanTransport.sFnIoctl != (nint)0 &&
