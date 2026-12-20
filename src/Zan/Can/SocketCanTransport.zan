@@ -59,7 +59,7 @@ public class SocketCanTransport : ICanTransport {
             Marshal.WriteByte(ifr + i, nameBytes[i]);
         }
         // SIOCGIFINDEX = 0x8933 (35123)
-        int irc = NativeMemory.InvokeWithCC<int>("c", SocketCanTransport.sFnIoctl, fd, 35123L, ifr);
+        int irc = NativeMemory.InvokeVariadic<int>(SocketCanTransport.sFnIoctl, 2, fd, 35123UL, ifr);
         int ifIndex = Marshal.ReadInt32(ifr + 16);
         NativeMemory.Free(ifr);
         if (irc < 0 || ifIndex <= 0) {
