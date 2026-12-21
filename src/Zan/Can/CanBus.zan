@@ -1,41 +1,241 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Zan.Can;
 
-// CAN 总线高级客户端。
+// CAN 总线客户端（单层扁平门面：Linux 原生 SocketCAN AF_CAN/CAN_RAW 静态 FFI 符号缓存 + 跨平台无硬件环回仿真）。
 public class CanBus : IDisposable {
-    private ICanTransport transport;
+#if LINUX && !ANDROID && !OHOS
+    private static bool sLoaded = false;
+    private static nint sFnSocket = (nint)0;
+    private static nint sFnIoctl = (nint)0;
+    private static nint sFnBind = (nint)0;
+    private static nint sFnWrite = (nint)0;
+    private static nint sFnRead = (nint)0;
+    private static nint sFnPoll = (nint)0;
+    private static nint sFnClose = (nint)0;
+#endif
+
+    private readonly bool simulated;
+    private readonly bool loopback;
+    private readonly object sync = new object();
+    private List<CanFrame> rxQueue;
+    private int rxHead;
+    private int _fd = -1;
+    private bool _open = false;
     private bool disposed = false;
 
-    public CanBus(ICanTransport transport) {
-        this.transport = transport;
+    public CanBus(bool simulated = false, bool loopback = true) {
+        this.simulated = simulated;
+        this.loopback = loopback;
+        if (simulated) {
+            this.rxQueue = new List<CanFrame>();
+            this.rxHead = 0;
+        }
     }
 
-    public string TransportName { get { return this.transport != null ? this.transport.TransportName() : ""; } }
-    public bool IsOpen { get { return !this.disposed && this.transport != null && this.transport.IsOpen(); } }
+    public static CanBus CreateSimulated(bool loopback = true) {
+        return new CanBus(true, loopback);
+    }
+
+    public string TransportName {
+        get {
+            if (this.simulated) { return "Mock.CAN"; }
+#if LINUX && !ANDROID && !OHOS
+            return "Linux.SocketCAN";
+#elif MACOS
+            return "macOS.SocketCAN.Stub";
+#elif WINDOWS
+            return "Windows.SocketCAN.Stub";
+#else
+            return "Unsupported.SocketCAN";
+#endif
+        }
+    }
+
+    public bool IsOpen {
+        get {
+            if (this.disposed) { return false; }
+            if (this.simulated) {
+                lock (this.sync) { return this._open; }
+            }
+            return this._open;
+        }
+    }
+
+    public void FeedRx(CanFrame frame) {
+        if (!this.simulated || frame == null) { return; }
+        lock (this.sync) { this.rxQueue.Add(frame); }
+    }
 
     public bool Open(string channel = "can0", int bitrate = 500000) {
-        if (this.disposed || this.transport == null) { return false; }
-        return this.transport.Open(channel, bitrate);
+        if (this.disposed || channel == null || channel.Length == 0) { return false; }
+        if (this.simulated) {
+            lock (this.sync) { this._open = true; return true; }
+        }
+#if LINUX && !ANDROID && !OHOS
+        if (!CanBus.EnsureSymbols()) { return false; }
+        this.Close();
+        int fd = NativeMemory.InvokeWithCC<int>("c", CanBus.sFnSocket, 29, 3, 1);
+        if (fd < 0) { return false; }
+
+        nint ifr = NativeMemory.Alloc(40);
+        NativeMemory.Fill(ifr, 0, 40);
+        byte[] nameBytes = Encoding.UTF8.GetBytes(channel);
+        int nameLen = nameBytes.Length > 15 ? 15 : nameBytes.Length;
+        for (int i = 0; i < nameLen; i = i + 1) {
+            Marshal.WriteByte(ifr + i, nameBytes[i]);
+        }
+        int irc = NativeMemory.InvokeVariadic<int>(CanBus.sFnIoctl, 2, fd, 35123UL, ifr);
+        int ifIndex = Marshal.ReadInt32(ifr + 16);
+        NativeMemory.Free(ifr);
+        if (irc < 0 || ifIndex <= 0) {
+            NativeMemory.InvokeWithCC<int>("c", CanBus.sFnClose, fd);
+            return false;
+        }
+
+        nint addr = NativeMemory.Alloc(16);
+        NativeMemory.Fill(addr, 0, 16);
+        Marshal.WriteInt16(addr, (short)29);
+        Marshal.WriteInt32(addr + 4, ifIndex);
+        int brc = NativeMemory.InvokeWithCC<int>("c", CanBus.sFnBind, fd, addr, 16);
+        NativeMemory.Free(addr);
+        if (brc < 0) {
+            NativeMemory.InvokeWithCC<int>("c", CanBus.sFnClose, fd);
+            return false;
+        }
+        this._fd = fd;
+        this._open = true;
+        return true;
+#else
+        return false;
+#endif
     }
 
     public bool Send(CanFrame frame) {
-        if (!this.IsOpen || frame == null) { return false; }
-        return this.transport.Send(frame);
+        if (this.disposed || frame == null) { return false; }
+        if (this.simulated) {
+            lock (this.sync) {
+                if (!this._open) { return false; }
+                if (this.loopback) { this.rxQueue.Add(frame); }
+                return true;
+            }
+        }
+        if (!this._open) { return false; }
+#if LINUX && !ANDROID && !OHOS
+        if (this._fd < 0 || CanBus.sFnWrite == (nint)0) { return false; }
+        nint raw = NativeMemory.Alloc(16);
+        NativeMemory.Fill(raw, 0, 16);
+        int canId = frame.Id;
+        if (frame.IsExtended) { canId = canId | (-2147483648); }
+        if (frame.IsRemote) { canId = canId | 1073741824; }
+        Marshal.WriteInt32(raw, canId);
+        int dlc = frame.Data != null ? frame.Data.Length : 0;
+        if (dlc > 8) { dlc = 8; }
+        Marshal.WriteByte(raw + 4, (byte)dlc);
+        for (int i = 0; i < dlc; i = i + 1) {
+            Marshal.WriteByte(raw + 8 + i, frame.Data[i]);
+        }
+        long written = NativeMemory.InvokeWithCC<long>("c", CanBus.sFnWrite, this._fd, raw, 16L);
+        NativeMemory.Free(raw);
+        return written == 16L;
+#else
+        return false;
+#endif
     }
 
     public CanFrame Receive(int timeoutMs = 1000) {
-        if (!this.IsOpen) { return null; }
-        return this.transport.Receive(timeoutMs);
+        if (this.disposed) { return null; }
+        if (this.simulated) {
+            lock (this.sync) {
+                if (!this._open || this.rxHead >= this.rxQueue.Count) { return null; }
+                CanFrame f = this.rxQueue[this.rxHead];
+                this.rxHead = this.rxHead + 1;
+                if (this.rxHead >= this.rxQueue.Count) {
+                    this.rxQueue.Clear();
+                    this.rxHead = 0;
+                }
+                return f;
+            }
+        }
+        if (!this._open) { return null; }
+#if LINUX && !ANDROID && !OHOS
+        if (this._fd < 0 || CanBus.sFnRead == (nint)0) { return null; }
+        int waitMs = timeoutMs > 0 ? timeoutMs : 1000;
+        if (CanBus.sFnPoll != (nint)0) {
+            nint pfd = NativeMemory.Alloc(8);
+            Marshal.WriteInt32(pfd, this._fd);
+            Marshal.WriteInt16(pfd + 4, (short)1);
+            Marshal.WriteInt16(pfd + 6, (short)0);
+            int prc = NativeMemory.InvokeWithCC<int>("c", CanBus.sFnPoll, pfd, 1, waitMs);
+            NativeMemory.Free(pfd);
+            if (prc <= 0) { return null; }
+        }
+        nint raw = NativeMemory.Alloc(16);
+        long got = NativeMemory.InvokeWithCC<long>("c", CanBus.sFnRead, this._fd, raw, 16L);
+        if (got < 16L) {
+            NativeMemory.Free(raw);
+            return null;
+        }
+        int rawId = Marshal.ReadInt32(raw);
+        bool isEff = (rawId & (-2147483648)) != 0;
+        bool isRtr = (rawId & 1073741824) != 0;
+        int id = isEff ? (rawId & 536870911) : (rawId & 2047);
+        int dlc = (int)Marshal.ReadByte(raw + 4);
+        if (dlc > 8) { dlc = 8; }
+        byte[] data = new byte[dlc];
+        for (int i = 0; i < dlc; i = i + 1) {
+            data[i] = Marshal.ReadByte(raw + 8 + i);
+        }
+        NativeMemory.Free(raw);
+        return new CanFrame(id, data, isEff, isRtr, false);
+#else
+        return null;
+#endif
     }
 
     public void Close() {
-        if (!this.disposed && this.transport != null) { this.transport.Close(); }
+        if (this.simulated) {
+            lock (this.sync) { this._open = false; }
+            return;
+        }
+#if LINUX && !ANDROID && !OHOS
+        if (this._fd >= 0 && CanBus.sFnClose != (nint)0) {
+            NativeMemory.InvokeWithCC<int>("c", CanBus.sFnClose, this._fd);
+        }
+#endif
+        this._fd = -1;
+        this._open = false;
     }
 
     public void Dispose() {
         if (this.disposed) { return; }
         this.disposed = true;
-        if (this.transport != null) { this.transport.Close(); }
+        this.Close();
     }
+
+#if LINUX && !ANDROID && !OHOS
+    private static bool EnsureSymbols() {
+        if (CanBus.sLoaded) {
+            return CanBus.sFnSocket != (nint)0 && CanBus.sFnIoctl != (nint)0 &&
+                   CanBus.sFnBind != (nint)0 && CanBus.sFnWrite != (nint)0 &&
+                   CanBus.sFnRead != (nint)0 && CanBus.sFnClose != (nint)0;
+        }
+        CanBus.sLoaded = true;
+        nint libc = Interop.Load("libc.so.6");
+        if (libc == (nint)0) { return false; }
+        CanBus.sFnSocket = Interop.Symbol(libc, "socket");
+        CanBus.sFnIoctl = Interop.Symbol(libc, "ioctl");
+        CanBus.sFnBind = Interop.Symbol(libc, "bind");
+        CanBus.sFnWrite = Interop.Symbol(libc, "write");
+        CanBus.sFnRead = Interop.Symbol(libc, "read");
+        CanBus.sFnPoll = Interop.Symbol(libc, "poll");
+        CanBus.sFnClose = Interop.Symbol(libc, "close");
+        return CanBus.sFnSocket != (nint)0 && CanBus.sFnIoctl != (nint)0 &&
+               CanBus.sFnBind != (nint)0 && CanBus.sFnWrite != (nint)0 &&
+               CanBus.sFnRead != (nint)0 && CanBus.sFnClose != (nint)0;
+    }
+#endif
 }
