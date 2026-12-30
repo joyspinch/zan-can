@@ -21,7 +21,7 @@ public class CanBus : IDisposable {
     private readonly bool simulated;
     private readonly bool loopback;
     private readonly object sync = new object();
-    private List<CanFrame> rxQueue;
+    private List<CanFrame> rxQueue = new List<CanFrame>();
     private int rxHead;
     private int _fd = -1;
     private bool _open = false;
@@ -70,7 +70,7 @@ public class CanBus : IDisposable {
         lock (this.sync) { this.rxQueue.Add(frame); }
     }
 
-    public bool Open(string channel = "can0", int bitrate = 500000) {
+    public bool? Open(string channel = "can0", int bitrate = 500000) {
         if (this.disposed || channel == null || channel.Length == 0) { return false; }
         if (this.simulated) {
             lock (this.sync) { this._open = true; return true; }
@@ -126,7 +126,7 @@ public class CanBus : IDisposable {
 #endif
     }
 
-    public bool Send(CanFrame frame) {
+    public bool? Send(CanFrame frame) {
         if (this.disposed || frame == null) { return false; }
         if (this.simulated) {
             lock (this.sync) {
@@ -162,7 +162,7 @@ public class CanBus : IDisposable {
 #endif
     }
 
-    public CanFrame Receive(int timeoutMs = 1000) {
+    public CanFrame? Receive(int timeoutMs = 1000) {
         if (this.disposed) { return null; }
         if (this.simulated) {
             lock (this.sync) {
