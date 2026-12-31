@@ -70,12 +70,13 @@ public class SlcanCodec {
     }
 
     private static int ParseHexSlice(string s, int start, int count) {
-        int val = 0;
+        long val = 0L;
         for (int i = 0; i < count; i = i + 1) {
             int d = SlcanCodec.ParseHexDigit(s[start + i] & 255);
             if (d < 0) { return -1; }
-            val = (val << 4) | d;
+            val = (val << 4) | (long)d;
+            if (val > 2147483647L) { return -1; }
         }
-        return val;
+        return (int)val;
     }
 }

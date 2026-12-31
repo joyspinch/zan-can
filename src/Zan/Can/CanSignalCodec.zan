@@ -4,7 +4,7 @@ namespace Zan.Can;
 public class CanSignalCodec {
     // 按 Intel (LSB-first) 字节序写入无符号整数信号到 CAN 载荷。
     public static void PackIntelUnsigned(byte[] payload, int startBit, int bitLength, long rawValue) {
-        if (payload == null || bitLength <= 0 || bitLength > 56) { return; }
+        if (payload == null || bitLength <= 0 || bitLength > 56 || startBit < 0) { return; }
         for (int i = 0; i < bitLength; i = i + 1) {
             int bitPos = startBit + i;
             int byteIdx = bitPos / 8;
@@ -23,7 +23,7 @@ public class CanSignalCodec {
 
     // 按 Intel (LSB-first) 字节序从 CAN 载荷提取无符号整数信号。
     public static long UnpackIntelUnsigned(byte[] payload, int startBit, int bitLength) {
-        if (payload == null || bitLength <= 0 || bitLength > 56) { return 0L; }
+        if (payload == null || bitLength <= 0 || bitLength > 56 || startBit < 0) { return 0L; }
         long result = 0L;
         for (int i = 0; i < bitLength; i = i + 1) {
             int bitPos = startBit + i;
@@ -106,6 +106,9 @@ public class CanSignalCodec {
         if (bitLength <= 0 || bitLength >= 64) { return rawUnsigned; }
         long signBit = 1L << (bitLength - 1);
         if ((rawUnsigned & signBit) != 0L) {
+            if (bitLength == 63) {
+                return rawUnsigned | (-9223372036854775807L - 1L);
+            }
             long mask = (1L << bitLength) - 1L;
             return rawUnsigned | (-1L ^ mask);
         }
